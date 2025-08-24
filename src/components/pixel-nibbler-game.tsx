@@ -126,7 +126,10 @@ const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next:
 
 export default function PixelNibblerGame() {
   const [settings, setSettings] = useState<GameSettings>(INITIAL_SETTINGS);
-  const [gameState, setGameState] = useState<ReturnType<typeof createInitialState> | null>(null);
+  const [gameState, setGameState] = useState<ReturnType<typeof createInitialState>>({
+      ...createInitialState(INITIAL_SETTINGS),
+      isRunning: false
+  });
   const [isAdjusting, setIsAdjusting] = useState(false);
   const { toast } = useToast();
   const [lastAnnouncedLevel, setLastAnnouncedLevel] = useState(0);
@@ -191,7 +194,7 @@ export default function PixelNibblerGame() {
       }
 
       // Wall collision
-      if (head.x < 0 || head.x >= settings.boardSize || head.y < 0 || head.y >= settings.boardSize) {
+      if (head.x < 0 || head.x >= settings.boardSize || head.y < 0 || head.y < settings.boardSize) {
         return { ...prev, isGameOver: true, isRunning: false };
       }
 
@@ -237,14 +240,14 @@ export default function PixelNibblerGame() {
   };
 
   useEffect(() => {
-    if (gameState && gameState.level > 1 && gameState.level > lastAnnouncedLevel) {
+    if (gameState.level > 1 && gameState.level > lastAnnouncedLevel) {
       toast({
         title: "Level Up!",
         description: `You've reached level ${gameState.level}. The challenge increases!`,
       });
       setLastAnnouncedLevel(gameState.level);
     }
-  }, [gameState?.level, toast, lastAnnouncedLevel]);
+  }, [gameState.level, toast, lastAnnouncedLevel]);
 
   useInterval(gameLoop, gameState?.isRunning ? settings.snakeSpeed : null);
   
@@ -258,7 +261,7 @@ export default function PixelNibblerGame() {
   
   const handleRestart = () => {
       setGameState(prev => {
-        if (!prev) return null;
+        if (!prev) return createInitialState(settings);
         const baseState = createInitialState(settings);
         return {
           ...baseState,
@@ -334,6 +337,17 @@ export default function PixelNibblerGame() {
         );
     });
 
+    const getEyeStyle = (direction: Direction) => {
+      switch (direction) {
+        case 'UP': return { eye1: { top: '25%', left: '25%' }, eye2: { top: '25%', right: '25%' } };
+        case 'DOWN': return { eye1: { bottom: '25%', left: '25%' }, eye2: { bottom: '25%', right: '25%'} };
+        case 'LEFT': return { eye1: { top: '25%', left: '25%' }, eye2: { bottom: '25%', left: '25%' } };
+        case 'RIGHT': return { eye1: { top: '25%', right: '25%' }, eye2: { bottom: '25%', right: '25%' } };
+        default: return { eye1: {}, eye2: {} };
+      }
+    }
+    const eyeStyle = getEyeStyle(gameState.direction);
+
     return (
         <div
             className={cn("grid bg-card p-2 rounded-md shadow-inner relative", gameState.isGameOver && "animate-flash")}
@@ -359,9 +373,9 @@ export default function PixelNibblerGame() {
                         }}
                     >
                       {isHead && (
-                         <div className="w-1/3 h-1/3 relative">
-                            <div className="absolute bg-background rounded-full w-1/2 h-1/2" style={{transform: 'translate(-50%, -50%)', left: '25%', top: '50%'}} />
-                            <div className="absolute bg-background rounded-full w-1/2 h-1/2" style={{transform: 'translate(50%, -50%)', right: '25%', top: '50%'}}/>
+                         <div className="w-full h-full relative">
+                            <div className="absolute bg-background rounded-full w-1/4 h-1/4" style={{...eyeStyle.eye1, transform: 'translate(-50%, -50%)'}} />
+                            <div className="absolute bg-background rounded-full w-1/4 h-1/4" style={{...eyeStyle.eye2, transform: 'translate(50%, -50%)'}}/>
                         </div>
                       )}
                     </div>
@@ -372,7 +386,19 @@ export default function PixelNibblerGame() {
   }, [gameState, settings.boardSize]);
 
   if (!isClient) {
-    return null; 
+    return (
+        <Card className="w-full max-w-lg md:max-w-xl lg:max-w-2xl border-2 border-primary/20 shadow-lg shadow-primary/10">
+            <CardHeader className="text-center">
+                <CardTitle className="text-4xl md:text-5xl font-bold tracking-wider text-primary font-headline">
+                PIXEL NIBBLER
+                </CardTitle>
+            </CardHeader>
+            <CardContent>
+                 <div className="grid bg-card p-2 rounded-md shadow-inner" style={{ gridTemplateColumns: `repeat(${settings.boardSize}, 1fr)`, aspectRatio: '1 / 1' }}>
+                 </div>
+            </CardContent>
+        </Card>
+    );
   }
 
   return (
@@ -464,3 +490,5 @@ export default function PixelNibblerGame() {
     </Card>
   );
 }
+
+    
