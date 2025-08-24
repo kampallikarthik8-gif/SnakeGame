@@ -91,7 +91,12 @@ type GameAction =
 const createInitialGameState = (settings: GameSettings): GameState => {
   const startX = Math.floor(BOARD_SIZE / 2);
   const startY = Math.floor(BOARD_SIZE / 2);
-  const snake = [{ x: startX, y: startY }];
+  const snake = [
+    { x: startX, y: startY },
+    { x: startX - 1, y: startY },
+    { x: startX - 2, y: startY },
+    { x: startX - 3, y: startY },
+  ];
   const obstacles = generateObstacles(BOARD_SIZE, snake, settings.obstacleDensity)
   
   return {
@@ -274,6 +279,7 @@ export default function PixelNibblerGame() {
   // Ensure game state is only initialized on the client
   useEffect(() => {
     setIsClient(true);
+    // Initialize game state on client to avoid hydration mismatch
     dispatch({ type: 'RESTART_GAME', payload: settings });
   }, []);
 
@@ -357,13 +363,16 @@ export default function PixelNibblerGame() {
   };
   
     useEffect(() => {
-        dispatch({ type: 'RESTART_GAME', payload: settings });
-    }, [settings]);
+        if(isClient) {
+            dispatch({ type: 'RESTART_GAME', payload: settings });
+        }
+    }, [settings, isClient]);
 
   
   // --- Rendering ---
   
   const Board = useMemo(() => {
+    // Prevent rendering on the server
     if (!isClient) {
       return (
         <div className="aspect-square bg-card rounded-md flex items-center justify-center">
@@ -392,7 +401,7 @@ export default function PixelNibblerGame() {
     const getEyeStyle = (direction: Direction) => {
       switch (direction) {
         case 'UP': return { eye1: { top: '25%', left: '25%' }, eye2: { top: '25%', right: '25%' } };
-        case 'DOWN': return { eye1: { bottom: '25%', left: '25%' }, eye2: { bottom: '25%', right: '25%'} };
+        case 'DOWN': return { eye1: { bottom: '25%', left: '25%' }, eye2: { bottom: '25%', right: '25%' } };
         case 'LEFT': return { eye1: { top: '25%', left: '25%' }, eye2: { bottom: '25%', left: '25%' } };
         case 'RIGHT': return { eye1: { top: '25%', right: '25%' }, eye2: { bottom: '25%', right: '25%' } };
         default: return { eye1: {}, eye2: {} };
@@ -542,3 +551,5 @@ export default function PixelNibblerGame() {
     </Card>
   );
 }
+
+    
