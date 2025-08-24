@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
@@ -24,41 +25,22 @@ const INITIAL_SETTINGS: GameSettings = {
 
 const LEVEL_SCORE_TARGET = 5;
 
-const createInitialState = (settings: GameSettings) => {
-  const startX = Math.floor(settings.boardSize / 2);
-  const startY = Math.floor(settings.boardSize / 2);
-  const snake = [{ x: startX, y: startY }];
-  return {
-    snake: snake,
-    pellet: generatePellet(snake, settings.boardSize, []),
-    obstacles: generateObstacles(snake, settings.boardSize, [], settings.obstacleDensity),
-    direction: 'RIGHT' as Direction,
-    nextDirection: 'RIGHT' as Direction,
-    isGameOver: false,
-    isRunning: false,
-    score: 0,
-    level: 1,
-    startTime: 0,
-  };
-};
-
-const generatePellet = (snake: Coordinates[], boardSize: number, obstacles: Coordinates[]): Coordinates => {
+const generatePellet = (boardSize: number, snake: Coordinates[], obstacles: Coordinates[]): Coordinates => {
   let pelletPosition: Coordinates;
+  const occupied = [...snake, ...obstacles];
   do {
     pelletPosition = {
       x: Math.floor(Math.random() * boardSize),
       y: Math.floor(Math.random() * boardSize),
     };
   } while (
-    snake.some(segment => segment.x === pelletPosition.x && segment.y === pelletPosition.y) ||
-    obstacles.some(obstacle => obstacle.x === pelletPosition.x && obstacle.y === pelletPosition.y)
+    occupied.some(segment => segment.x === pelletPosition.x && segment.y === pelletPosition.y)
   );
   return pelletPosition;
 };
 
-const generateObstacles = (snake: Coordinates[], boardSize: number, pellet: Coordinates[], density: number): Coordinates[] => {
+const generateObstacles = (boardSize: number, snake: Coordinates[], density: number): Coordinates[] => {
     const obstacles: Coordinates[] = [];
-    const occupied = [...snake, ...pellet];
     const totalCells = boardSize * boardSize;
     const numObstacles = Math.floor((totalCells * density) / 100);
 
@@ -70,13 +52,34 @@ const generateObstacles = (snake: Coordinates[], boardSize: number, pellet: Coor
                 x: Math.floor(Math.random() * boardSize),
                 y: Math.floor(Math.random() * boardSize),
             };
-            isOccupied = occupied.some(pos => pos.x === obstaclePosition.x && pos.y === obstaclePosition.y) ||
+            isOccupied = snake.some(pos => pos.x === obstaclePosition.x && pos.y === obstaclePosition.y) ||
                          obstacles.some(pos => pos.x === obstaclePosition.x && pos.y === obstaclePosition.y);
         } while (isOccupied);
         obstacles.push(obstaclePosition);
     }
     return obstacles;
 }
+
+const createInitialState = (settings: GameSettings) => {
+  const startX = Math.floor(settings.boardSize / 2);
+  const startY = Math.floor(settings.boardSize / 2);
+  const snake = [{ x: startX, y: startY }];
+  const obstacles = generateObstacles(settings.boardSize, snake, settings.obstacleDensity)
+  
+  return {
+    snake: snake,
+    pellet: generatePellet(settings.boardSize, snake, obstacles),
+    obstacles: obstacles,
+    direction: 'RIGHT' as Direction,
+    nextDirection: 'RIGHT' as Direction,
+    isGameOver: false,
+    isRunning: false,
+    score: 0,
+    level: 1,
+    startTime: 0,
+  };
+};
+
 
 const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next: Coordinates | null): string => {
     const isHead = !next;
@@ -126,10 +129,7 @@ const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next:
 
 export default function PixelNibblerGame() {
   const [settings, setSettings] = useState<GameSettings>(INITIAL_SETTINGS);
-  const [gameState, setGameState] = useState<ReturnType<typeof createInitialState>>({
-      ...createInitialState(INITIAL_SETTINGS),
-      isRunning: false
-  });
+  const [gameState, setGameState] = useState(() => createInitialState(settings));
   const [isAdjusting, setIsAdjusting] = useState(false);
   const { toast } = useToast();
   const [lastAnnouncedLevel, setLastAnnouncedLevel] = useState(0);
@@ -137,17 +137,35 @@ export default function PixelNibblerGame() {
 
   useEffect(() => {
     setIsClient(true)
-    setGameState(createInitialState(settings));
   }, []);
 
-  const resetGame = useCallback((newSettings: GameSettings) => {
+  const resetGame = useCallback((newSettings: GameSettings, keepLevelAndScore = false) => {
     setSettings(newSettings);
-    setGameState(createInitialState(newSettings));
+    setGameState(prevState => {
+      const freshState = createInitialState(newSettings);
+      if (keepLevelAndScore) {
+        return {
+          ...freshState,
+          level: prevState.level,
+          score: prevState.score,
+          isRunning: true,
+          startTime: Date.now(),
+        };
+      }
+      return {
+        ...freshState,
+        isRunning: true,
+        startTime: Date.now(),
+      };
+    });
+    if (!keepLevelAndScore) {
+      setLastAnnouncedLevel(0);
+    }
   }, []);
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     setGameState(prev => {
-      if (!prev || !prev.isRunning) return prev;
+      if (!prev.isRunning) return prev;
       let newDirection: Direction | null = null;
       switch (e.key) {
         case 'ArrowUp':
@@ -180,7 +198,7 @@ export default function PixelNibblerGame() {
   
   const gameLoop = () => {
     setGameState(prev => {
-      if (!prev || !prev.isRunning || prev.isGameOver) return prev;
+      if (!prev.isRunning || prev.isGameOver) return prev;
 
       const newSnake = [...prev.snake];
       const head = { ...newSnake[0] };
@@ -194,7 +212,7 @@ export default function PixelNibblerGame() {
       }
 
       // Wall collision
-      if (head.x < 0 || head.x >= settings.boardSize || head.y < 0 || head.y < settings.boardSize) {
+      if (head.x < 0 || head.x >= settings.boardSize || head.y < 0 || head.y >= settings.boardSize) {
         return { ...prev, isGameOver: true, isRunning: false };
       }
 
@@ -214,28 +232,41 @@ export default function PixelNibblerGame() {
       
       let newScore = prev.score;
       let newLevel = prev.level;
-      let newSettings = settings;
       let pellet = prev.pellet;
+      let shouldLevelUp = false;
 
       // Pellet collision
       if (head.x === prev.pellet.x && head.y === prev.pellet.y) {
         newScore += 1;
-        pellet = generatePellet(newSnake, settings.boardSize, prev.obstacles);
+        pellet = generatePellet(settings.boardSize, newSnake, prev.obstacles);
         if (newScore > 0 && newScore % LEVEL_SCORE_TARGET === 0) {
             newLevel += 1;
-            // Slightly increase difficulty on level up
-            newSettings = {
-                ...settings,
-                snakeSpeed: Math.max(50, settings.snakeSpeed - 10),
-                obstacleDensity: Math.min(25, settings.obstacleDensity + 2),
-            };
-            setSettings(newSettings);
+            shouldLevelUp = true;
         }
       } else {
         newSnake.pop();
       }
+      
+      if (shouldLevelUp) {
+          const newSettings = {
+              ...settings,
+              snakeSpeed: Math.max(50, settings.snakeSpeed - 10),
+              obstacleDensity: Math.min(25, settings.obstacleDensity + 2),
+          };
+          setSettings(newSettings);
+          const newObstacles = generateObstacles(newSettings.boardSize, newSnake, newSettings.obstacleDensity);
+          return { 
+            ...prev, 
+            snake: newSnake, 
+            pellet: generatePellet(newSettings.boardSize, newSnake, newObstacles),
+            obstacles: newObstacles,
+            score: newScore, 
+            level: newLevel, 
+            direction: currentDirection
+          };
+      }
 
-      return { ...prev, snake: newSnake, pellet, score: newScore, level: newLevel, direction: currentDirection };
+      return { ...prev, snake: newSnake, pellet, score: newScore, direction: currentDirection };
     });
   };
 
@@ -249,10 +280,11 @@ export default function PixelNibblerGame() {
     }
   }, [gameState.level, toast, lastAnnouncedLevel]);
 
-  useInterval(gameLoop, gameState?.isRunning ? settings.snakeSpeed : null);
+  useInterval(gameLoop, gameState.isRunning ? settings.snakeSpeed : null);
   
   const handleStart = () => {
       setGameState(prev => ({
+          ...prev,
           ...createInitialState(settings),
           isRunning: true,
           startTime: Date.now(),
@@ -260,26 +292,16 @@ export default function PixelNibblerGame() {
   }
   
   const handleRestart = () => {
-      setGameState(prev => {
-        if (!prev) return createInitialState(settings);
-        const baseState = createInitialState(settings);
-        return {
-          ...baseState,
-          isRunning: true,
-          startTime: Date.now(),
-          level: 1, 
-          score: 0,
-        }
-      });
-      setLastAnnouncedLevel(0);
+      resetGame(settings);
   }
   
   const handleAdjustDifficulty = async () => {
       if (!gameState) return;
       setIsAdjusting(true);
       const timeTaken = gameState.startTime > 0 ? (Date.now() - gameState.startTime) / 1000 : 30; // seconds, with fallback
-      // Success rate is 0 on game over, 1 if they completed the level (which we define as reaching a certain score)
-      const successRate = gameState.score > 0 && gameState.score % LEVEL_SCORE_TARGET === 0 ? 1 : 0; 
+      // Success rate is based on whether the game ended by game over (0) or level up (1).
+      // Since this is only called on game over, success rate is 0.
+      const successRate = 0; 
 
       const result = await getAdjustedDifficulty({ successRate, timeTaken });
 
@@ -304,22 +326,13 @@ export default function PixelNibblerGame() {
               title: "AI Error",
               description: result.error || "Could not adjust difficulty.",
           })
+          handleRestart();
       }
       
       setIsAdjusting(false);
-      handleRestart();
   };
   
   const Board = useMemo(() => {
-    if (!gameState) {
-      return (
-        <div
-          className="grid bg-card p-2 rounded-md shadow-inner"
-          style={{ gridTemplateColumns: `repeat(${settings.boardSize}, 1fr)`, aspectRatio: '1 / 1' }}
-        >
-        </div>
-      );
-    }
     const cells = Array.from({ length: settings.boardSize * settings.boardSize }, (_, i) => {
         const x = i % settings.boardSize;
         const y = Math.floor(i / settings.boardSize);
@@ -383,7 +396,7 @@ export default function PixelNibblerGame() {
             })}
         </div>
     );
-  }, [gameState, settings.boardSize]);
+  }, [gameState.snake, gameState.pellet, gameState.obstacles, gameState.direction, gameState.isGameOver, settings.boardSize]);
 
   if (!isClient) {
     return (
@@ -490,5 +503,3 @@ export default function PixelNibblerGame() {
     </Card>
   );
 }
-
-    
