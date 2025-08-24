@@ -27,10 +27,11 @@ const LEVEL_SCORE_TARGET = 5;
 const createInitialState = (settings: GameSettings) => {
   const startX = Math.floor(settings.boardSize / 2);
   const startY = Math.floor(settings.boardSize / 2);
+  const snake = [{ x: startX, y: startY }];
   return {
-    snake: [{ x: startX, y: startY }],
-    pellet: generatePellet([], settings.boardSize, []),
-    obstacles: generateObstacles([], settings.boardSize, [{ x: startX, y: startY }], settings.obstacleDensity),
+    snake: snake,
+    pellet: generatePellet(snake, settings.boardSize, []),
+    obstacles: generateObstacles(snake, settings.boardSize, [], settings.obstacleDensity),
     direction: 'RIGHT' as Direction,
     nextDirection: 'RIGHT' as Direction,
     isGameOver: false,
@@ -79,9 +80,13 @@ const generateObstacles = (snake: Coordinates[], boardSize: number, pellet: Coor
 
 export default function PixelNibblerGame() {
   const [settings, setSettings] = useState<GameSettings>(INITIAL_SETTINGS);
-  const [gameState, setGameState] = useState(() => createInitialState(settings));
+  const [gameState, setGameState] = useState<ReturnType<typeof createInitialState> | null>(null);
   const [isAdjusting, setIsAdjusting] = useState(false);
   const { toast } = useToast();
+
+  useEffect(() => {
+    setGameState(createInitialState(settings));
+  }, []);
 
   const resetGame = useCallback((newSettings: GameSettings) => {
     setSettings(newSettings);
@@ -90,7 +95,7 @@ export default function PixelNibblerGame() {
 
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     setGameState(prev => {
-      if (!prev.isRunning) return prev;
+      if (!prev || !prev.isRunning) return prev;
       let newDirection: Direction | null = null;
       switch (e.key) {
         case 'ArrowUp':
@@ -123,7 +128,7 @@ export default function PixelNibblerGame() {
   
   const gameLoop = () => {
     setGameState(prev => {
-      if (!prev.isRunning || prev.isGameOver) return prev;
+      if (!prev || !prev.isRunning || prev.isGameOver) return prev;
 
       const newSnake = [...prev.snake];
       const head = { ...newSnake[0] };
@@ -149,7 +154,7 @@ export default function PixelNibblerGame() {
       }
       
       // Obstacle collision
-      if(gameState.obstacles.some(obstacle => obstacle.x === head.x && obstacle.y === head.y)) {
+      if(prev.obstacles.some(obstacle => obstacle.x === head.x && obstacle.y === head.y)) {
          return { ...prev, isGameOver: true, isRunning: false };
       }
 
@@ -163,7 +168,7 @@ export default function PixelNibblerGame() {
       // Pellet collision
       if (head.x === prev.pellet.x && head.y === prev.pellet.y) {
         newScore += 1;
-        pellet = generatePellet(newSnake, settings.boardSize, gameState.obstacles);
+        pellet = generatePellet(newSnake, settings.boardSize, prev.obstacles);
         if (newScore % LEVEL_SCORE_TARGET === 0) {
             newLevel += 1;
             // Slightly increase difficulty on level up
@@ -186,7 +191,7 @@ export default function PixelNibblerGame() {
     });
   };
 
-  useInterval(gameLoop, gameState.isRunning ? settings.snakeSpeed : null);
+  useInterval(gameLoop, gameState?.isRunning ? settings.snakeSpeed : null);
   
   const handleStart = () => {
       setGameState(prev => ({
@@ -197,15 +202,19 @@ export default function PixelNibblerGame() {
   }
   
   const handleRestart = () => {
-      setGameState(prev => ({
+      setGameState(prev => {
+        if (!prev) return null;
+        return {
           ...createInitialState(settings),
           isRunning: true,
           startTime: Date.now(),
           level: prev.level, // Keep current level on manual restart
-      }));
+        }
+      });
   }
   
   const handleAdjustDifficulty = async () => {
+      if (!gameState) return;
       setIsAdjusting(true);
       const timeTaken = gameState.startTime > 0 ? (Date.now() - gameState.startTime) / 1000 : 30; // seconds, with fallback
       // Success rate is 0 on game over, 1 if they completed the level (which we define as reaching a certain score)
@@ -240,6 +249,16 @@ export default function PixelNibblerGame() {
   };
   
   const Board = useMemo(() => {
+    if (!gameState) {
+      return (
+        <div
+          className="grid bg-card p-2 rounded-md shadow-inner"
+          style={{ gridTemplateColumns: `repeat(${settings.boardSize}, 1fr)`, aspectRatio: '1 / 1' }}
+        >
+          {/* You can render a loading skeleton here */}
+        </div>
+      );
+    }
     const cells = Array.from({ length: settings.boardSize * settings.boardSize }, (_, i) => {
         const x = i % settings.boardSize;
         const y = Math.floor(i / settings.boardSize);
@@ -271,6 +290,11 @@ export default function PixelNibblerGame() {
         </div>
     );
   }, [gameState, settings.boardSize]);
+
+  if (!gameState) {
+    // Render a loading state or null while the game state is being initialized on the client
+    return null; 
+  }
 
   return (
     <Card className="w-full max-w-lg md:max-w-xl lg:max-w-2xl border-2 border-primary/20 shadow-lg shadow-primary/10">
