@@ -83,6 +83,7 @@ export default function PixelNibblerGame() {
   const [gameState, setGameState] = useState<ReturnType<typeof createInitialState> | null>(null);
   const [isAdjusting, setIsAdjusting] = useState(false);
   const { toast } = useToast();
+  const [lastAnnouncedLevel, setLastAnnouncedLevel] = useState(0);
 
   useEffect(() => {
     setGameState(createInitialState(settings));
@@ -169,7 +170,7 @@ export default function PixelNibblerGame() {
       if (head.x === prev.pellet.x && head.y === prev.pellet.y) {
         newScore += 1;
         pellet = generatePellet(newSnake, settings.boardSize, prev.obstacles);
-        if (newScore % LEVEL_SCORE_TARGET === 0) {
+        if (newScore > 0 && newScore % LEVEL_SCORE_TARGET === 0) {
             newLevel += 1;
             // Slightly increase difficulty on level up
             newSettings = {
@@ -178,10 +179,6 @@ export default function PixelNibblerGame() {
                 obstacleDensity: Math.min(25, settings.obstacleDensity + 2),
             };
             setSettings(newSettings);
-            toast({
-                title: "Level Up!",
-                description: `You've reached level ${newLevel}. The challenge increases!`,
-            });
         }
       } else {
         newSnake.pop();
@@ -190,6 +187,16 @@ export default function PixelNibblerGame() {
       return { ...prev, snake: newSnake, pellet, score: newScore, level: newLevel, direction: currentDirection };
     });
   };
+
+  useEffect(() => {
+    if (gameState && gameState.level > 1 && gameState.level > lastAnnouncedLevel) {
+      toast({
+        title: "Level Up!",
+        description: `You've reached level ${gameState.level}. The challenge increases!`,
+      });
+      setLastAnnouncedLevel(gameState.level);
+    }
+  }, [gameState?.level, toast, lastAnnouncedLevel]);
 
   useInterval(gameLoop, gameState?.isRunning ? settings.snakeSpeed : null);
   
@@ -204,13 +211,16 @@ export default function PixelNibblerGame() {
   const handleRestart = () => {
       setGameState(prev => {
         if (!prev) return null;
+        const baseState = createInitialState(settings);
         return {
-          ...createInitialState(settings),
+          ...baseState,
           isRunning: true,
           startTime: Date.now(),
-          level: prev.level, // Keep current level on manual restart
+          level: 1, 
+          score: 0,
         }
       });
+      setLastAnnouncedLevel(0);
   }
   
   const handleAdjustDifficulty = async () => {
@@ -246,6 +256,7 @@ export default function PixelNibblerGame() {
       }
       
       setIsAdjusting(false);
+      handleRestart();
   };
   
   const Board = useMemo(() => {
