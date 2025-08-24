@@ -81,10 +81,11 @@ type GameState = {
 
 type GameAction = 
   | { type: 'START_GAME' }
-  | { type: 'RESTART_GAME' }
+  | { type: 'RESTART_GAME'; payload?: GameSettings }
   | { type: 'CHANGE_DIRECTION'; payload: Direction }
   | { type: 'GAME_TICK' }
-  | { type: 'LEVEL_UP_ACK' };
+  | { type: 'LEVEL_UP_ACK' }
+  | { type: 'SET_STATE'; payload: GameState };
 
 
 const createInitialGameState = (settings: GameSettings): GameState => {
@@ -109,6 +110,9 @@ const createInitialGameState = (settings: GameSettings): GameState => {
 
 function gameReducer(state: GameState, action: GameAction): GameState {
   switch (action.type) {
+    case 'SET_STATE':
+        return action.payload;
+
     case 'START_GAME':
         return {
         ...state,
@@ -117,10 +121,7 @@ function gameReducer(state: GameState, action: GameAction): GameState {
       };
     
     case 'RESTART_GAME':
-      // We don't want to carry over settings from the AI adjustment
-      // when just doing a simple restart, so we create a fresh state.
-      // Settings will be applied on START or AI_RESTART
-      return createInitialGameState(INITIAL_SETTINGS);
+      return createInitialGameState(action.payload || INITIAL_SETTINGS);
 
     case 'CHANGE_DIRECTION': {
       const { direction } = state;
@@ -153,7 +154,7 @@ function gameReducer(state: GameState, action: GameAction): GameState {
 
       // Check for collisions
       const isWallCollision = head.x < 0 || head.x >= BOARD_SIZE || head.y < 0 || head.y >= BOARD_SIZE;
-      const isSelfCollision = newSnake.some(segment => segment.x === head.x && segment.y === head.y);
+      const isSelfCollision = newSnake.slice(1).some(segment => segment.x === head.x && segment.y === head.y);
       const isObstacleCollision = state.obstacles.some(obstacle => obstacle.x === head.x && obstacle.y === head.y);
 
       if (isWallCollision || isSelfCollision || isObstacleCollision) {
@@ -260,12 +261,19 @@ const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next:
 export default function PixelNibblerGame() {
   const [settings, setSettings] = useState<GameSettings>(INITIAL_SETTINGS);
   
-  const reducerWithSettings = (state: GameState, action: GameAction) => gameReducer(state, action);
-  const [gameState, dispatch] = useReducer(reducerWithSettings, createInitialGameState(settings));
+  const [gameState, dispatch] = useReducer(gameReducer, createInitialGameState(settings));
 
+  const [isClient, setIsClient] = useState(false);
   const [isAdjusting, setIsAdjusting] = useState(false);
   const { toast } = useToast();
   
+  // Ensure game state is only initialized on the client
+  useEffect(() => {
+    setIsClient(true);
+    dispatch({ type: 'RESTART_GAME', payload: settings });
+  }, []);
+
+
   // Game Tick Interval
   useInterval(() => {
     dispatch({ type: 'GAME_TICK' });
@@ -308,7 +316,7 @@ export default function PixelNibblerGame() {
   
   const handleStart = () => dispatch({ type: 'START_GAME' });
   
-  const handleRestart = () => dispatch({ type: 'RESTART_GAME' });
+  const handleRestart = () => dispatch({ type: 'RESTART_GAME', payload: settings });
   
   const handleAdjustDifficulty = async () => {
       setIsAdjusting(true);
@@ -319,7 +327,7 @@ export default function PixelNibblerGame() {
       if (result.success && result.data) {
           const { snakeSpeed, obstacleDensity, reasoning } = result.data;
           const newSettings: GameSettings = {
-              ...settings,
+              ...INITIAL_SETTINGS,
               initialSnakeSpeed: snakeSpeed,
               obstacleDensity: obstacleDensity,
           };
@@ -328,13 +336,7 @@ export default function PixelNibblerGame() {
               title: "Difficulty Adjusted by AI!",
               description: reasoning,
           });
-          // Dispatch a specific action to restart with new settings
-          // This requires a new action type or modifying RESTART_GAME
-          // For now, let's create a new game state and start it
-          const newState = createInitialGameState(newSettings);
-          dispatch({ type: 'RESTART_GAME' }); // to reset state
-          // Need a way to apply new state, this is tricky with reducer re-creation
-          // Let's handle this by re-initializing the game component or state
+          dispatch({ type: 'RESTART_GAME', payload: newSettings });
       } else {
           toast({
               variant: "destructive",
@@ -347,14 +349,8 @@ export default function PixelNibblerGame() {
       setIsAdjusting(false);
   };
   
-  // Effect to restart the game when settings change from AI
     useEffect(() => {
-        // This effect will trigger when `settings` object is updated by the AI
-        // We need to reset the game with these new settings
-        const newGameState = createInitialGameState(settings);
-        // Replace the current game state with the new one
-        dispatch({ type: 'RESTART_GAME' }); // This should probably be a new action like 'SET_STATE'
-        // For now, we'll just restart. The new settings will be used on next "Start"
+        dispatch({ type: 'RESTART_GAME', payload: settings });
     }, [settings]);
 
   
@@ -425,6 +421,23 @@ export default function PixelNibblerGame() {
         </div>
     );
   }, [gameState.snake, gameState.pellet, gameState.obstacles, gameState.direction, gameState.status]);
+
+  if (!isClient) {
+    return (
+        <Card className="w-full max-w-lg md:max-w-xl lg:max-w-2xl border-2 border-primary/20 shadow-lg shadow-primary/10">
+            <CardHeader className="text-center">
+                <CardTitle className="text-4xl md:text-5xl font-bold tracking-wider text-primary font-headline">
+                PIXEL NIBBLER
+                </CardTitle>
+            </CardHeader>
+            <CardContent>
+                <div className="aspect-square bg-card rounded-md flex items-center justify-center">
+                    <Loader2 className="h-12 w-12 animate-spin text-primary" />
+                </div>
+            </CardContent>
+        </Card>
+    )
+  }
 
   return (
     <Card className="w-full max-w-lg md:max-w-xl lg:max-w-2xl border-2 border-primary/20 shadow-lg shadow-primary/10">
@@ -514,3 +527,5 @@ export default function PixelNibblerGame() {
     </Card>
   );
 }
+
+    
