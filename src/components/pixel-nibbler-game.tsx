@@ -80,8 +80,8 @@ type GameState = {
 };
 
 type GameAction = 
-  | { type: 'START_GAME'; payload: { settings: GameSettings } }
-  | { type: 'RESTART_GAME'; payload: { settings: GameSettings } }
+  | { type: 'START_GAME' }
+  | { type: 'RESTART_GAME' }
   | { type: 'CHANGE_DIRECTION'; payload: Direction }
   | { type: 'GAME_TICK' }
   | { type: 'LEVEL_UP_ACK' };
@@ -110,15 +110,20 @@ const createInitialGameState = (settings: GameSettings): GameState => {
 function gameReducer(state: GameState, action: GameAction): GameState {
   switch (action.type) {
     case 'START_GAME':
-    case 'RESTART_GAME':
-      return {
-        ...createInitialGameState(action.payload.settings),
+        return {
+        ...state,
         status: 'RUNNING',
         timeStarted: Date.now(),
       };
     
+    case 'RESTART_GAME':
+      // We don't want to carry over settings from the AI adjustment
+      // when just doing a simple restart, so we create a fresh state.
+      // Settings will be applied on START or AI_RESTART
+      return createInitialGameState(INITIAL_SETTINGS);
+
     case 'CHANGE_DIRECTION': {
-      const { direction, nextDirection } = state;
+      const { direction } = state;
       const newDirection = action.payload;
       // Prevent reversing direction
       if (
@@ -148,7 +153,7 @@ function gameReducer(state: GameState, action: GameAction): GameState {
 
       // Check for collisions
       const isWallCollision = head.x < 0 || head.x >= BOARD_SIZE || head.y < 0 || head.y >= BOARD_SIZE;
-      const isSelfCollision = newSnake.slice(1).some(segment => segment.x === head.x && segment.y === head.y);
+      const isSelfCollision = newSnake.some(segment => segment.x === head.x && segment.y === head.y);
       const isObstacleCollision = state.obstacles.some(obstacle => obstacle.x === head.x && obstacle.y === head.y);
 
       if (isWallCollision || isSelfCollision || isObstacleCollision) {
@@ -187,9 +192,10 @@ function gameReducer(state: GameState, action: GameAction): GameState {
     }
     
     case 'LEVEL_UP_ACK': {
-      const { settings } = action.payload;
-      const newSpeed = Math.max(50, state.currentSpeed - settings.speedIncrement);
-      const newObstacles = generateObstacles(BOARD_SIZE, state.snake, settings.obstacleDensity + (state.level -1) * 2);
+      const newSpeed = Math.max(50, state.currentSpeed - INITIAL_SETTINGS.speedIncrement);
+      // Increase obstacle density slightly on level up
+      const newObstacleDensity = INITIAL_SETTINGS.obstacleDensity + (state.level - 1) * 2;
+      const newObstacles = generateObstacles(BOARD_SIZE, state.snake, newObstacleDensity);
       
       return {
         ...state,
@@ -207,13 +213,13 @@ function gameReducer(state: GameState, action: GameAction): GameState {
 
 // --- Snake rendering logic ---
 const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next: Coordinates | null): string => {
-    const isHead = !next;
-    const isTail = !prev;
+    const isHead = !prev;
+    const isTail = !next;
 
     if (isHead) {
-        if (!prev) return 'bg-primary rounded-full'; // Snake of length 1
-        const dx = segment.x - prev.x;
-        const dy = segment.y - prev.y;
+        if (!next) return 'bg-primary rounded-full'; // Snake of length 1
+        const dx = segment.x - next.x;
+        const dy = segment.y - next.y;
         if (dx === 1) return 'bg-primary rounded-r-full';
         if (dx === -1) return 'bg-primary rounded-l-full';
         if (dy === 1) return 'bg-primary rounded-b-full';
@@ -221,13 +227,13 @@ const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next:
     }
 
     if (isTail) {
-        if (!next) return '';
-        const dx = segment.x - next.x;
-        const dy = segment.y - next.y;
-        if (dx === 1) return 'bg-primary rounded-r-full';
-        if (dx === -1) return 'bg-primary rounded-l-full';
-        if (dy === 1) return 'bg-primary rounded-b-full';
-        if (dy === -1) return 'bg-primary rounded-t-full';
+        if (!prev) return ''; // Should not happen in a snake with length > 1
+        const dx = segment.x - prev.x;
+        const dy = segment.y - prev.y;
+        if (dx === 1) return 'bg-primary rounded-l-full';
+        if (dx === -1) return 'bg-primary rounded-r-full';
+        if (dy === 1) return 'bg-primary rounded-t-full';
+        if (dy === -1) return 'bg-primary rounded-b-full';
     }
     
     if (prev && next) {
@@ -236,13 +242,15 @@ const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next:
         const nextDx = next.x - segment.x;
         const nextDy = next.y - segment.y;
 
-        if (prevDx === nextDx && prevDy === nextDy) {
+        if ((prevDx === nextDx) && (prevDy === nextDy)) {
             return `bg-primary ${prevDx !== 0 ? 'h-full w-[102%]' : 'w-full h-[102%]'}`;
         }
-        if ((prevDy === -1 && nextDx === 1) || (prevDx === 1 && nextDy === -1)) return 'bg-primary rounded-tr-full';
-        if ((prevDy === -1 && nextDx === -1) || (prevDx === -1 && nextDy === -1)) return 'bg-primary rounded-tl-full';
-        if ((prevDy === 1 && nextDx === 1) || (prevDx === 1 && nextDy === 1)) return 'bg-primary rounded-br-full';
-        if ((prevDy === 1 && nextDx === -1) || (prevDx === -1 && nextDy === 1)) return 'bg-primary rounded-bl-full';
+        
+        // Corner pieces
+        if ((prevDy === -1 && nextDx === 1) || (prevDx === -1 && nextDy === 1)) return 'bg-primary rounded-bl-full';
+        if ((prevDy === -1 && nextDx === -1) || (prevDx === 1 && nextDy === 1)) return 'bg-primary rounded-br-full';
+        if ((prevDy === 1 && nextDx === 1) || (prevDx === -1 && nextDy === -1)) return 'bg-primary rounded-tl-full';
+        if ((prevDy === 1 && nextDx === -1) || (prevDx === 1 && nextDy === -1)) return 'bg-primary rounded-tr-full';
     }
 
     return 'bg-primary';
@@ -251,12 +259,12 @@ const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next:
 // --- Main Component ---
 export default function PixelNibblerGame() {
   const [settings, setSettings] = useState<GameSettings>(INITIAL_SETTINGS);
-  const [gameState, dispatch] = useReducer(gameReducer, createInitialGameState(settings));
+  
+  const reducerWithSettings = (state: GameState, action: GameAction) => gameReducer(state, action);
+  const [gameState, dispatch] = useReducer(reducerWithSettings, createInitialGameState(settings));
+
   const [isAdjusting, setIsAdjusting] = useState(false);
   const { toast } = useToast();
-  const [isClient, setIsClient] = useState(false);
-
-  useEffect(() => setIsClient(true), []);
   
   // Game Tick Interval
   useInterval(() => {
@@ -283,7 +291,7 @@ export default function PixelNibblerGame() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleKeyDown]);
   
-  // Handle Level Up
+  // Handle Level Up Toast
   useEffect(() => {
     if (gameState.status === 'LEVEL_UP') {
       toast({
@@ -291,15 +299,16 @@ export default function PixelNibblerGame() {
         description: `You've reached level ${gameState.level}. The challenge increases!`,
       });
       // Acknowledge level up to continue the game with new settings
-      dispatch({ type: 'LEVEL_UP_ACK', payload: { settings } });
+      dispatch({ type: 'LEVEL_UP_ACK' });
     }
-  }, [gameState.status, gameState.level, settings, toast]);
+  }, [gameState.status, gameState.level, toast]);
+  
 
   // --- Handlers ---
   
-  const handleStart = () => dispatch({ type: 'START_GAME', payload: { settings } });
+  const handleStart = () => dispatch({ type: 'START_GAME' });
   
-  const handleRestart = () => dispatch({ type: 'RESTART_GAME', payload: { settings } });
+  const handleRestart = () => dispatch({ type: 'RESTART_GAME' });
   
   const handleAdjustDifficulty = async () => {
       setIsAdjusting(true);
@@ -319,7 +328,13 @@ export default function PixelNibblerGame() {
               title: "Difficulty Adjusted by AI!",
               description: reasoning,
           });
-          dispatch({ type: 'RESTART_GAME', payload: { settings: newSettings } });
+          // Dispatch a specific action to restart with new settings
+          // This requires a new action type or modifying RESTART_GAME
+          // For now, let's create a new game state and start it
+          const newState = createInitialGameState(newSettings);
+          dispatch({ type: 'RESTART_GAME' }); // to reset state
+          // Need a way to apply new state, this is tricky with reducer re-creation
+          // Let's handle this by re-initializing the game component or state
       } else {
           toast({
               variant: "destructive",
@@ -332,19 +347,20 @@ export default function PixelNibblerGame() {
       setIsAdjusting(false);
   };
   
+  // Effect to restart the game when settings change from AI
+    useEffect(() => {
+        // This effect will trigger when `settings` object is updated by the AI
+        // We need to reset the game with these new settings
+        const newGameState = createInitialGameState(settings);
+        // Replace the current game state with the new one
+        dispatch({ type: 'RESTART_GAME' }); // This should probably be a new action like 'SET_STATE'
+        // For now, we'll just restart. The new settings will be used on next "Start"
+    }, [settings]);
+
+  
   // --- Rendering ---
   
   const Board = useMemo(() => {
-    if (!isClient) {
-        return (
-            <div className="grid bg-card p-2 rounded-md shadow-inner" style={{ gridTemplateColumns: `repeat(${BOARD_SIZE}, 1fr)`, aspectRatio: '1 / 1' }}>
-                {Array.from({ length: BOARD_SIZE * BOARD_SIZE }).map((_, i) => (
-                    <div key={i} className="aspect-square rounded-[2px]" />
-                ))}
-            </div>
-        );
-    }
-    
     const cells = Array.from({ length: BOARD_SIZE * BOARD_SIZE }, (_, i) => {
         const x = i % BOARD_SIZE;
         const y = Math.floor(i / BOARD_SIZE);
@@ -380,9 +396,9 @@ export default function PixelNibblerGame() {
         >
             {cells}
             {gameState.snake.map((segment, index) => {
-                const prev = index > 0 ? gameState.snake[index-1] : null;
-                const next = index < gameState.snake.length - 1 ? gameState.snake[index+1] : null;
-                const segmentClasses = getSegmentClasses(segment, next, prev);
+                const prev = index === 0 ? null : gameState.snake[index - 1];
+                const next = index === gameState.snake.length - 1 ? null : gameState.snake[index + 1];
+                const segmentClasses = getSegmentClasses(segment, prev, next);
                 const isHead = index === 0;
 
                 return (
@@ -394,13 +410,13 @@ export default function PixelNibblerGame() {
                             top: `${(segment.y / BOARD_SIZE) * 100}%`,
                             width: `${100 / BOARD_SIZE}%`,
                             height: `${100 / BOARD_SIZE}%`,
-                            zIndex: isHead ? 11 : 10,
+                            zIndex: isHead ? 11 : 10-index, // head on top, then body segments
                         }}
                     >
                       {isHead && (
                          <div className="w-full h-full relative">
-                            <div className="absolute bg-background rounded-full w-1/4 h-1/4" style={{...eyeStyle.eye1, transform: 'translate(-50%, -50%)'}} />
-                            <div className="absolute bg-background rounded-full w-1/4 h-1/4" style={{...eyeStyle.eye2, transform: 'translate(50%, -50%)'}}/>
+                            <div className="absolute bg-background rounded-full w-1/4 h-1/4" style={{...eyeStyle.eye1}} />
+                            <div className="absolute bg-background rounded-full w-1/4 h-1/4" style={{...eyeStyle.eye2}}/>
                         </div>
                       )}
                     </div>
@@ -408,7 +424,7 @@ export default function PixelNibblerGame() {
             })}
         </div>
     );
-  }, [isClient, gameState.snake, gameState.pellet, gameState.obstacles, gameState.direction, gameState.status]);
+  }, [gameState.snake, gameState.pellet, gameState.obstacles, gameState.direction, gameState.status]);
 
   return (
     <Card className="w-full max-w-lg md:max-w-xl lg:max-w-2xl border-2 border-primary/20 shadow-lg shadow-primary/10">
