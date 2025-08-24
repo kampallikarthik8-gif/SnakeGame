@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useReducer } from 'react';
 import type { Coordinates, Direction, GameSettings } from '@/types';
 import { useInterval } from '@/hooks/use-interval';
 import { Button } from '@/components/ui/button';
@@ -16,71 +16,196 @@ import { useToast } from "@/hooks/use-toast"
 import { cn } from '@/lib/utils';
 
 
+const BOARD_SIZE = 20;
+const LEVEL_SCORE_TARGET = 5;
+
 const INITIAL_SETTINGS: GameSettings = {
-  snakeSpeed: 150,
-  pelletSpawnRate: 1, // Placeholder
-  obstacleDensity: 0,
-  boardSize: 20,
+  initialSnakeSpeed: 150, // ms per tick, delay. Lower is faster.
+  speedIncrement: 10, // ms to decrease speed by each level
+  obstacleDensity: 5, // percentage
 };
 
-const LEVEL_SCORE_TARGET = 5;
+// --- Helper Functions ---
 
 const generatePellet = (boardSize: number, snake: Coordinates[], obstacles: Coordinates[]): Coordinates => {
   let pelletPosition: Coordinates;
-  const occupied = [...snake, ...obstacles];
+  const occupied = new Set(
+    [...snake, ...obstacles].map(p => `${p.x},${p.y}`)
+  );
   do {
     pelletPosition = {
       x: Math.floor(Math.random() * boardSize),
       y: Math.floor(Math.random() * boardSize),
     };
-  } while (
-    occupied.some(segment => segment.x === pelletPosition.x && segment.y === pelletPosition.y)
-  );
+  } while (occupied.has(`${pelletPosition.x},${pelletPosition.y}`));
   return pelletPosition;
 };
 
 const generateObstacles = (boardSize: number, snake: Coordinates[], density: number): Coordinates[] => {
     const obstacles: Coordinates[] = [];
+    if (density === 0) return obstacles;
+    
     const totalCells = boardSize * boardSize;
     const numObstacles = Math.floor((totalCells * density) / 100);
+    const occupied = new Set(snake.map(p => `${p.x},${p.y}`));
 
     for (let i = 0; i < numObstacles; i++) {
         let obstaclePosition: Coordinates;
-        let isOccupied: boolean;
         do {
             obstaclePosition = {
                 x: Math.floor(Math.random() * boardSize),
                 y: Math.floor(Math.random() * boardSize),
             };
-            isOccupied = snake.some(pos => pos.x === obstaclePosition.x && pos.y === obstaclePosition.y) ||
-                         obstacles.some(pos => pos.x === obstaclePosition.x && pos.y === obstaclePosition.y);
-        } while (isOccupied);
+        } while (occupied.has(`${obstaclePosition.x},${obstaclePosition.y}`));
+        
         obstacles.push(obstaclePosition);
+        occupied.add(`${obstaclePosition.x},${obstaclePosition.y}`);
     }
     return obstacles;
 }
 
-const createInitialState = (settings: GameSettings) => {
-  const startX = Math.floor(settings.boardSize / 2);
-  const startY = Math.floor(settings.boardSize / 2);
+// --- Game State and Reducer ---
+
+type GameState = {
+  snake: Coordinates[];
+  pellet: Coordinates;
+  obstacles: Coordinates[];
+  direction: Direction;
+  nextDirection: Direction;
+  status: 'IDLE' | 'RUNNING' | 'GAME_OVER' | 'LEVEL_UP';
+  score: number;
+  level: number;
+  currentSpeed: number; // The actual interval delay
+  timeStarted: number;
+};
+
+type GameAction = 
+  | { type: 'START_GAME'; payload: { settings: GameSettings } }
+  | { type: 'RESTART_GAME'; payload: { settings: GameSettings } }
+  | { type: 'CHANGE_DIRECTION'; payload: Direction }
+  | { type: 'GAME_TICK' }
+  | { type: 'LEVEL_UP_ACK' };
+
+
+const createInitialGameState = (settings: GameSettings): GameState => {
+  const startX = Math.floor(BOARD_SIZE / 2);
+  const startY = Math.floor(BOARD_SIZE / 2);
   const snake = [{ x: startX, y: startY }];
-  const obstacles = generateObstacles(settings.boardSize, snake, settings.obstacleDensity)
+  const obstacles = generateObstacles(BOARD_SIZE, snake, settings.obstacleDensity)
   
   return {
     snake: snake,
-    pellet: generatePellet(settings.boardSize, snake, obstacles),
+    pellet: generatePellet(BOARD_SIZE, snake, obstacles),
     obstacles: obstacles,
-    direction: 'RIGHT' as Direction,
-    nextDirection: 'RIGHT' as Direction,
-    isGameOver: false,
-    isRunning: false,
+    direction: 'RIGHT',
+    nextDirection: 'RIGHT',
+    status: 'IDLE',
     score: 0,
     level: 1,
-    startTime: 0,
+    currentSpeed: settings.initialSnakeSpeed,
+    timeStarted: 0,
   };
 };
 
+function gameReducer(state: GameState, action: GameAction): GameState {
+  switch (action.type) {
+    case 'START_GAME':
+    case 'RESTART_GAME':
+      return {
+        ...createInitialGameState(action.payload.settings),
+        status: 'RUNNING',
+        timeStarted: Date.now(),
+      };
+    
+    case 'CHANGE_DIRECTION': {
+      const { direction, nextDirection } = state;
+      const newDirection = action.payload;
+      // Prevent reversing direction
+      if (
+        (newDirection === 'UP' && direction === 'DOWN') ||
+        (newDirection === 'DOWN' && direction === 'UP') ||
+        (newDirection === 'LEFT' && direction === 'RIGHT') ||
+        (newDirection === 'RIGHT' && direction === 'LEFT')
+      ) {
+        return state;
+      }
+      return { ...state, nextDirection: newDirection };
+    }
 
+    case 'GAME_TICK': {
+      if (state.status !== 'RUNNING') return state;
+
+      const newSnake = [...state.snake];
+      const head = { ...newSnake[0] };
+      const currentDirection = state.nextDirection;
+
+      switch (currentDirection) {
+        case 'UP': head.y -= 1; break;
+        case 'DOWN': head.y += 1; break;
+        case 'LEFT': head.x -= 1; break;
+        case 'RIGHT': head.x += 1; break;
+      }
+
+      // Check for collisions
+      const isWallCollision = head.x < 0 || head.x >= BOARD_SIZE || head.y < 0 || head.y >= BOARD_SIZE;
+      const isSelfCollision = newSnake.slice(1).some(segment => segment.x === head.x && segment.y === head.y);
+      const isObstacleCollision = state.obstacles.some(obstacle => obstacle.x === head.x && obstacle.y === head.y);
+
+      if (isWallCollision || isSelfCollision || isObstacleCollision) {
+        return { ...state, status: 'GAME_OVER' };
+      }
+
+      newSnake.unshift(head);
+      
+      let newScore = state.score;
+      let newPellet = state.pellet;
+      let newLevel = state.level;
+      let newStatus = state.status;
+
+      // Check for pellet collision
+      if (head.x === state.pellet.x && head.y === state.pellet.y) {
+        newScore += 1;
+        newPellet = generatePellet(BOARD_SIZE, newSnake, state.obstacles);
+        
+        if (newScore > 0 && newScore % LEVEL_SCORE_TARGET === 0) {
+            newLevel += 1;
+            newStatus = 'LEVEL_UP';
+        }
+      } else {
+        newSnake.pop();
+      }
+
+      return { 
+        ...state, 
+        snake: newSnake, 
+        pellet: newPellet, 
+        score: newScore, 
+        level: newLevel,
+        status: newStatus,
+        direction: currentDirection 
+      };
+    }
+    
+    case 'LEVEL_UP_ACK': {
+      const { settings } = action.payload;
+      const newSpeed = Math.max(50, state.currentSpeed - settings.speedIncrement);
+      const newObstacles = generateObstacles(BOARD_SIZE, state.snake, settings.obstacleDensity + (state.level -1) * 2);
+      
+      return {
+        ...state,
+        status: 'RUNNING',
+        currentSpeed: newSpeed,
+        obstacles: newObstacles,
+        pellet: generatePellet(BOARD_SIZE, state.snake, newObstacles)
+      }
+    }
+
+    default:
+      return state;
+  }
+}
+
+// --- Snake rendering logic ---
 const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next: Coordinates | null): string => {
     const isHead = !next;
     const isTail = !prev;
@@ -105,221 +230,96 @@ const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next:
         if (dy === -1) return 'bg-primary rounded-t-full';
     }
     
-    // Body segments
     if (prev && next) {
         const prevDx = segment.x - prev.x;
         const prevDy = segment.y - prev.y;
         const nextDx = next.x - segment.x;
         const nextDy = next.y - segment.y;
 
-        // Straight
         if (prevDx === nextDx && prevDy === nextDy) {
             return `bg-primary ${prevDx !== 0 ? 'h-full w-[102%]' : 'w-full h-[102%]'}`;
         }
-
-        // Corners
-        if ((prevDy === -1 && nextDx === 1) || (prevDx === 1 && nextDy === -1)) return 'bg-primary rounded-tr-full'; // From Up to Right, or Right to Up
-        if ((prevDy === -1 && nextDx === -1) || (prevDx === -1 && nextDy === -1)) return 'bg-primary rounded-tl-full'; // From Up to Left, or Left to Up
-        if ((prevDy === 1 && nextDx === 1) || (prevDx === 1 && nextDy === 1)) return 'bg-primary rounded-br-full'; // From Down to Right, or Right to Down
-        if ((prevDy === 1 && nextDx === -1) || (prevDx === -1 && nextDy === 1)) return 'bg-primary rounded-bl-full'; // From Down to Left, or Left to Down
+        if ((prevDy === -1 && nextDx === 1) || (prevDx === 1 && nextDy === -1)) return 'bg-primary rounded-tr-full';
+        if ((prevDy === -1 && nextDx === -1) || (prevDx === -1 && nextDy === -1)) return 'bg-primary rounded-tl-full';
+        if ((prevDy === 1 && nextDx === 1) || (prevDx === 1 && nextDy === 1)) return 'bg-primary rounded-br-full';
+        if ((prevDy === 1 && nextDx === -1) || (prevDx === -1 && nextDy === 1)) return 'bg-primary rounded-bl-full';
     }
 
     return 'bg-primary';
 };
 
+// --- Main Component ---
 export default function PixelNibblerGame() {
   const [settings, setSettings] = useState<GameSettings>(INITIAL_SETTINGS);
-  const [gameState, setGameState] = useState(() => createInitialState(settings));
+  const [gameState, dispatch] = useReducer(gameReducer, createInitialGameState(settings));
   const [isAdjusting, setIsAdjusting] = useState(false);
   const { toast } = useToast();
-  const [lastAnnouncedLevel, setLastAnnouncedLevel] = useState(0);
-  const [isClient, setIsClient] = useState(false)
+  const [isClient, setIsClient] = useState(false);
 
-  useEffect(() => {
-    setIsClient(true)
-  }, []);
+  useEffect(() => setIsClient(true), []);
+  
+  // Game Tick Interval
+  useInterval(() => {
+    dispatch({ type: 'GAME_TICK' });
+  }, gameState.status === 'RUNNING' ? gameState.currentSpeed : null);
 
-  const resetGame = useCallback((newSettings: GameSettings, keepLevelAndScore = false) => {
-    setSettings(newSettings);
-    setGameState(prevState => {
-      const freshState = createInitialState(newSettings);
-      if (keepLevelAndScore) {
-        return {
-          ...freshState,
-          level: prevState.level,
-          score: prevState.score,
-          isRunning: true,
-          startTime: Date.now(),
-        };
-      }
-      return {
-        ...freshState,
-        isRunning: true,
-        startTime: Date.now(),
-      };
-    });
-    if (!keepLevelAndScore) {
-      setLastAnnouncedLevel(0);
-    }
-  }, []);
-
+  // Keyboard controls
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    setGameState(prev => {
-      if (!prev.isRunning) return prev;
-      let newDirection: Direction | null = null;
-      switch (e.key) {
-        case 'ArrowUp':
-        case 'w':
-          if (prev.direction !== 'DOWN') newDirection = 'UP';
-          break;
-        case 'ArrowDown':
-        case 's':
-          if (prev.direction !== 'UP') newDirection = 'DOWN';
-          break;
-        case 'ArrowLeft':
-        case 'a':
-          if (prev.direction !== 'RIGHT') newDirection = 'LEFT';
-          break;
-        case 'ArrowRight':
-        case 'd':
-          if (prev.direction !== 'LEFT') newDirection = 'RIGHT';
-          break;
-      }
-      return newDirection ? { ...prev, nextDirection: newDirection } : prev;
-    });
+    let newDirection: Direction | null = null;
+    switch (e.key) {
+      case 'ArrowUp': case 'w': newDirection = 'UP'; break;
+      case 'ArrowDown': case 's': newDirection = 'DOWN'; break;
+      case 'ArrowLeft': case 'a': newDirection = 'LEFT'; break;
+      case 'ArrowRight': case 'd': newDirection = 'RIGHT'; break;
+    }
+    if (newDirection) {
+      e.preventDefault();
+      dispatch({ type: 'CHANGE_DIRECTION', payload: newDirection });
+    }
   }, []);
 
   useEffect(() => {
     window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-    };
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handleKeyDown]);
   
-  const gameLoop = () => {
-    setGameState(prev => {
-      if (!prev.isRunning || prev.isGameOver) return prev;
-
-      const newSnake = [...prev.snake];
-      const head = { ...newSnake[0] };
-      const currentDirection = prev.nextDirection;
-
-      switch (currentDirection) {
-        case 'UP': head.y -= 1; break;
-        case 'DOWN': head.y += 1; break;
-        case 'LEFT': head.x -= 1; break;
-        case 'RIGHT': head.x += 1; break;
-      }
-
-      // Wall collision
-      if (head.x < 0 || head.x >= settings.boardSize || head.y < 0 || head.y >= settings.boardSize) {
-        return { ...prev, isGameOver: true, isRunning: false };
-      }
-
-      // Self collision
-      for (let i = 1; i < newSnake.length; i++) {
-        if (head.x === newSnake[i].x && head.y === newSnake[i].y) {
-          return { ...prev, isGameOver: true, isRunning: false };
-        }
-      }
-      
-      // Obstacle collision
-      if(prev.obstacles.some(obstacle => obstacle.x === head.x && obstacle.y === head.y)) {
-         return { ...prev, isGameOver: true, isRunning: false };
-      }
-
-      newSnake.unshift(head);
-      
-      let newScore = prev.score;
-      let newLevel = prev.level;
-      let pellet = prev.pellet;
-      let shouldLevelUp = false;
-
-      // Pellet collision
-      if (head.x === prev.pellet.x && head.y === prev.pellet.y) {
-        newScore += 1;
-        pellet = generatePellet(settings.boardSize, newSnake, prev.obstacles);
-        if (newScore > 0 && newScore % LEVEL_SCORE_TARGET === 0) {
-            newLevel += 1;
-            shouldLevelUp = true;
-        }
-      } else {
-        newSnake.pop();
-      }
-      
-      if (shouldLevelUp) {
-          const newSettings = {
-              ...settings,
-              snakeSpeed: Math.max(50, settings.snakeSpeed - 10),
-              obstacleDensity: Math.min(25, settings.obstacleDensity + 2),
-          };
-          setSettings(newSettings);
-          const newObstacles = generateObstacles(newSettings.boardSize, newSnake, newSettings.obstacleDensity);
-          return { 
-            ...prev, 
-            snake: newSnake, 
-            pellet: generatePellet(newSettings.boardSize, newSnake, newObstacles),
-            obstacles: newObstacles,
-            score: newScore, 
-            level: newLevel, 
-            direction: currentDirection
-          };
-      }
-
-      return { ...prev, snake: newSnake, pellet, score: newScore, direction: currentDirection };
-    });
-  };
-
+  // Handle Level Up
   useEffect(() => {
-    if (gameState.level > 1 && gameState.level > lastAnnouncedLevel) {
+    if (gameState.status === 'LEVEL_UP') {
       toast({
         title: "Level Up!",
         description: `You've reached level ${gameState.level}. The challenge increases!`,
       });
-      setLastAnnouncedLevel(gameState.level);
+      // Acknowledge level up to continue the game with new settings
+      dispatch({ type: 'LEVEL_UP_ACK', payload: { settings } });
     }
-  }, [gameState.level, toast, lastAnnouncedLevel]);
+  }, [gameState.status, gameState.level, settings, toast]);
 
-  useInterval(gameLoop, gameState.isRunning ? settings.snakeSpeed : null);
+  // --- Handlers ---
   
-  const handleStart = () => {
-      setGameState(prev => ({
-          ...prev,
-          ...createInitialState(settings),
-          isRunning: true,
-          startTime: Date.now(),
-      }));
-  }
+  const handleStart = () => dispatch({ type: 'START_GAME', payload: { settings } });
   
-  const handleRestart = () => {
-      resetGame(settings);
-  }
+  const handleRestart = () => dispatch({ type: 'RESTART_GAME', payload: { settings } });
   
   const handleAdjustDifficulty = async () => {
-      if (!gameState) return;
       setIsAdjusting(true);
-      const timeTaken = gameState.startTime > 0 ? (Date.now() - gameState.startTime) / 1000 : 30; // seconds, with fallback
-      // Success rate is based on whether the game ended by game over (0) or level up (1).
-      // Since this is only called on game over, success rate is 0.
-      const successRate = 0; 
-
-      const result = await getAdjustedDifficulty({ successRate, timeTaken });
+      const timePlayed = gameState.timeStarted > 0 ? (Date.now() - gameState.timeStarted) / 1000 : 0;
+      
+      const result = await getAdjustedDifficulty({ score: gameState.score, level: gameState.level, timePlayed });
 
       if (result.success && result.data) {
-          const { snakeSpeed, obstacleDensity } = result.data;
+          const { snakeSpeed, obstacleDensity, reasoning } = result.data;
           const newSettings: GameSettings = {
               ...settings,
-              // AI returns speed in px/s, we need ms/tick. Assuming 1 tick = 1 cell.
-              // Let's convert it to a delay. Higher speed = lower delay.
-              // Let's cap it to make it playable.
-              snakeSpeed: Math.max(50, 300 - Math.min(snakeSpeed, 250)),
-              obstacleDensity: Math.max(0, Math.min(25, obstacleDensity)),
+              initialSnakeSpeed: snakeSpeed,
+              obstacleDensity: obstacleDensity,
           };
+          setSettings(newSettings);
           toast({
               title: "Difficulty Adjusted by AI!",
-              description: `New speed and obstacles set. Good luck!`,
+              description: reasoning,
           });
-          resetGame(newSettings);
+          dispatch({ type: 'RESTART_GAME', payload: { settings: newSettings } });
       } else {
           toast({
               variant: "destructive",
@@ -332,10 +332,22 @@ export default function PixelNibblerGame() {
       setIsAdjusting(false);
   };
   
+  // --- Rendering ---
+  
   const Board = useMemo(() => {
-    const cells = Array.from({ length: settings.boardSize * settings.boardSize }, (_, i) => {
-        const x = i % settings.boardSize;
-        const y = Math.floor(i / settings.boardSize);
+    if (!isClient) {
+        return (
+            <div className="grid bg-card p-2 rounded-md shadow-inner" style={{ gridTemplateColumns: `repeat(${BOARD_SIZE}, 1fr)`, aspectRatio: '1 / 1' }}>
+                {Array.from({ length: BOARD_SIZE * BOARD_SIZE }).map((_, i) => (
+                    <div key={i} className="aspect-square rounded-[2px]" />
+                ))}
+            </div>
+        );
+    }
+    
+    const cells = Array.from({ length: BOARD_SIZE * BOARD_SIZE }, (_, i) => {
+        const x = i % BOARD_SIZE;
+        const y = Math.floor(i / BOARD_SIZE);
         const isPellet = gameState.pellet.x === x && gameState.pellet.y === y;
         const isObstacle = gameState.obstacles.some(obs => obs.x === x && obs.y === y);
 
@@ -363,8 +375,8 @@ export default function PixelNibblerGame() {
 
     return (
         <div
-            className={cn("grid bg-card p-2 rounded-md shadow-inner relative", gameState.isGameOver && "animate-flash")}
-            style={{ gridTemplateColumns: `repeat(${settings.boardSize}, 1fr)` }}
+            className={cn("grid bg-card p-2 rounded-md shadow-inner relative", gameState.status === 'GAME_OVER' && "animate-flash")}
+            style={{ gridTemplateColumns: `repeat(${BOARD_SIZE}, 1fr)` }}
         >
             {cells}
             {gameState.snake.map((segment, index) => {
@@ -378,10 +390,10 @@ export default function PixelNibblerGame() {
                         key={index}
                         className={cn("absolute flex items-center justify-center", segmentClasses)}
                         style={{ 
-                            left: `${(segment.x / settings.boardSize) * 100}%`,
-                            top: `${(segment.y / settings.boardSize) * 100}%`,
-                            width: `${100 / settings.boardSize}%`,
-                            height: `${100 / settings.boardSize}%`,
+                            left: `${(segment.x / BOARD_SIZE) * 100}%`,
+                            top: `${(segment.y / BOARD_SIZE) * 100}%`,
+                            width: `${100 / BOARD_SIZE}%`,
+                            height: `${100 / BOARD_SIZE}%`,
                             zIndex: isHead ? 11 : 10,
                         }}
                     >
@@ -396,23 +408,7 @@ export default function PixelNibblerGame() {
             })}
         </div>
     );
-  }, [gameState.snake, gameState.pellet, gameState.obstacles, gameState.direction, gameState.isGameOver, settings.boardSize]);
-
-  if (!isClient) {
-    return (
-        <Card className="w-full max-w-lg md:max-w-xl lg:max-w-2xl border-2 border-primary/20 shadow-lg shadow-primary/10">
-            <CardHeader className="text-center">
-                <CardTitle className="text-4xl md:text-5xl font-bold tracking-wider text-primary font-headline">
-                PIXEL NIBBLER
-                </CardTitle>
-            </CardHeader>
-            <CardContent>
-                 <div className="grid bg-card p-2 rounded-md shadow-inner" style={{ gridTemplateColumns: `repeat(${settings.boardSize}, 1fr)`, aspectRatio: '1 / 1' }}>
-                 </div>
-            </CardContent>
-        </Card>
-    );
-  }
+  }, [isClient, gameState.snake, gameState.pellet, gameState.obstacles, gameState.direction, gameState.status]);
 
   return (
     <Card className="w-full max-w-lg md:max-w-xl lg:max-w-2xl border-2 border-primary/20 shadow-lg shadow-primary/10">
@@ -429,7 +425,7 @@ export default function PixelNibblerGame() {
           </div>
           <Sheet>
             <SheetTrigger asChild>
-              <Button variant="ghost" size="icon"><Cog className="h-6 w-6" /></Button>
+              <Button variant="ghost" size="icon" disabled={gameState.status === 'RUNNING'}><Cog className="h-6 w-6" /></Button>
             </SheetTrigger>
             <SheetContent>
               <SheetHeader>
@@ -437,20 +433,20 @@ export default function PixelNibblerGame() {
               </SheetHeader>
               <div className="grid gap-4 py-4">
                 <div className="space-y-2">
-                  <Label htmlFor="speed">Snake Speed</Label>
+                  <Label htmlFor="speed">Initial Snake Speed</Label>
                   <Slider
                     id="speed"
                     min={50}
                     max={250}
                     step={10}
-                    value={[300 - settings.snakeSpeed]}
-                    onValueChange={([val]) => setSettings(s => ({ ...s, snakeSpeed: 300 - val }))}
-                    disabled={gameState.isRunning}
+                    value={[settings.initialSnakeSpeed]}
+                    onValueChange={([val]) => setSettings(s => ({ ...s, initialSnakeSpeed: val }))}
+                    inverted
                   />
                   <p className="text-xs text-muted-foreground">Slower to Faster</p>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="obstacles">Obstacle Density</Label>
+                  <Label htmlFor="obstacles">Initial Obstacle Density</Label>
                   <Slider
                     id="obstacles"
                     min={0}
@@ -458,7 +454,6 @@ export default function PixelNibblerGame() {
                     step={1}
                     value={[settings.obstacleDensity]}
                     onValueChange={([val]) => setSettings(s => ({ ...s, obstacleDensity: val }))}
-                    disabled={gameState.isRunning}
                   />
                   <p className="text-xs text-muted-foreground">{settings.obstacleDensity}%</p>
                 </div>
@@ -469,7 +464,7 @@ export default function PixelNibblerGame() {
 
         {Board}
 
-        {!gameState.isRunning && !gameState.isGameOver && (
+        {gameState.status === 'IDLE' && (
           <div className="mt-4 text-center">
             <Button size="lg" onClick={handleStart} className="text-lg">
               Start Game
@@ -477,7 +472,7 @@ export default function PixelNibblerGame() {
           </div>
         )}
 
-        <Dialog open={gameState.isGameOver} onOpenChange={(open) => !open && handleRestart()}>
+        <Dialog open={gameState.status === 'GAME_OVER'} onOpenChange={(open) => !open && handleRestart()}>
           <DialogContent className="text-center" onPointerDownOutside={(e) => e.preventDefault()}>
             <DialogHeader>
               <DialogTitle className="mx-auto">
