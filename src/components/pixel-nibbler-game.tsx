@@ -78,14 +78,62 @@ const generateObstacles = (snake: Coordinates[], boardSize: number, pellet: Coor
     return obstacles;
 }
 
+const getSegmentClasses = (segment: Coordinates, prev: Coordinates | null, next: Coordinates | null): string => {
+    const isHead = !next;
+    const isTail = !prev;
+
+    if (isHead) {
+        if (!prev) return 'bg-primary rounded-full'; // Snake of length 1
+        const dx = segment.x - prev.x;
+        const dy = segment.y - prev.y;
+        if (dx === 1) return 'bg-primary rounded-r-full';
+        if (dx === -1) return 'bg-primary rounded-l-full';
+        if (dy === 1) return 'bg-primary rounded-b-full';
+        if (dy === -1) return 'bg-primary rounded-t-full';
+    }
+
+    if (isTail) {
+        if (!next) return '';
+        const dx = segment.x - next.x;
+        const dy = segment.y - next.y;
+        if (dx === 1) return 'bg-primary rounded-r-full';
+        if (dx === -1) return 'bg-primary rounded-l-full';
+        if (dy === 1) return 'bg-primary rounded-b-full';
+        if (dy === -1) return 'bg-primary rounded-t-full';
+    }
+    
+    // Body segments
+    if (prev && next) {
+        const prevDx = segment.x - prev.x;
+        const prevDy = segment.y - prev.y;
+        const nextDx = next.x - segment.x;
+        const nextDy = next.y - segment.y;
+
+        // Straight
+        if (prevDx === nextDx && prevDy === nextDy) {
+            return `bg-primary ${prevDx !== 0 ? 'h-full w-[102%]' : 'w-full h-[102%]'}`;
+        }
+
+        // Corners
+        if ((prevDy === -1 && nextDx === 1) || (prevDx === 1 && nextDy === -1)) return 'bg-primary rounded-tr-full'; // From Up to Right, or Right to Up
+        if ((prevDy === -1 && nextDx === -1) || (prevDx === -1 && nextDy === -1)) return 'bg-primary rounded-tl-full'; // From Up to Left, or Left to Up
+        if ((prevDy === 1 && nextDx === 1) || (prevDx === 1 && nextDy === 1)) return 'bg-primary rounded-br-full'; // From Down to Right, or Right to Down
+        if ((prevDy === 1 && nextDx === -1) || (prevDx === -1 && nextDy === 1)) return 'bg-primary rounded-bl-full'; // From Down to Left, or Left to Down
+    }
+
+    return 'bg-primary';
+};
+
 export default function PixelNibblerGame() {
   const [settings, setSettings] = useState<GameSettings>(INITIAL_SETTINGS);
   const [gameState, setGameState] = useState<ReturnType<typeof createInitialState> | null>(null);
   const [isAdjusting, setIsAdjusting] = useState(false);
   const { toast } = useToast();
   const [lastAnnouncedLevel, setLastAnnouncedLevel] = useState(0);
+  const [isClient, setIsClient] = useState(false)
 
   useEffect(() => {
+    setIsClient(true)
     setGameState(createInitialState(settings));
   }, []);
 
@@ -266,25 +314,19 @@ export default function PixelNibblerGame() {
           className="grid bg-card p-2 rounded-md shadow-inner"
           style={{ gridTemplateColumns: `repeat(${settings.boardSize}, 1fr)`, aspectRatio: '1 / 1' }}
         >
-          {/* You can render a loading skeleton here */}
         </div>
       );
     }
     const cells = Array.from({ length: settings.boardSize * settings.boardSize }, (_, i) => {
         const x = i % settings.boardSize;
         const y = Math.floor(i / settings.boardSize);
-
-        const isSnake = gameState.snake.some(seg => seg.x === x && seg.y === y);
-        const isSnakeHead = gameState.snake[0].x === x && gameState.snake[0].y === y;
         const isPellet = gameState.pellet.x === x && gameState.pellet.y === y;
         const isObstacle = gameState.obstacles.some(obs => obs.x === x && obs.y === y);
 
         return (
             <div
                 key={i}
-                className={cn('aspect-square rounded-[2px]', {
-                    'bg-primary/80': isSnake,
-                    'bg-primary shadow-[0_0_8px_hsl(var(--primary))]': isSnakeHead,
+                className={cn('aspect-square rounded-[2px] flex items-center justify-center', {
                     'bg-accent shadow-[0_0_8px_hsl(var(--accent))] animate-pulse': isPellet,
                     'bg-secondary': isObstacle,
                 })}
@@ -294,16 +336,42 @@ export default function PixelNibblerGame() {
 
     return (
         <div
-            className={cn("grid bg-card p-2 rounded-md shadow-inner", gameState.isGameOver && "animate-flash")}
+            className={cn("grid bg-card p-2 rounded-md shadow-inner relative", gameState.isGameOver && "animate-flash")}
             style={{ gridTemplateColumns: `repeat(${settings.boardSize}, 1fr)` }}
         >
             {cells}
+            {gameState.snake.map((segment, index) => {
+                const prev = index > 0 ? gameState.snake[index-1] : null;
+                const next = index < gameState.snake.length - 1 ? gameState.snake[index+1] : null;
+                const segmentClasses = getSegmentClasses(segment, next, prev);
+                const isHead = index === 0;
+
+                return (
+                    <div
+                        key={index}
+                        className={cn("absolute flex items-center justify-center", segmentClasses)}
+                        style={{ 
+                            left: `${(segment.x / settings.boardSize) * 100}%`,
+                            top: `${(segment.y / settings.boardSize) * 100}%`,
+                            width: `${100 / settings.boardSize}%`,
+                            height: `${100 / settings.boardSize}%`,
+                            zIndex: isHead ? 11 : 10,
+                        }}
+                    >
+                      {isHead && (
+                         <div className="w-1/3 h-1/3 relative">
+                            <div className="absolute bg-background rounded-full w-1/2 h-1/2" style={{transform: 'translate(-50%, -50%)', left: '25%', top: '50%'}} />
+                            <div className="absolute bg-background rounded-full w-1/2 h-1/2" style={{transform: 'translate(50%, -50%)', right: '25%', top: '50%'}}/>
+                        </div>
+                      )}
+                    </div>
+                );
+            })}
         </div>
     );
   }, [gameState, settings.boardSize]);
 
-  if (!gameState) {
-    // Render a loading state or null while the game state is being initialized on the client
+  if (!isClient) {
     return null; 
   }
 
