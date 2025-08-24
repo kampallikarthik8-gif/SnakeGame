@@ -114,6 +114,7 @@ function gameReducer(state: GameState, action: GameAction): GameState {
         return action.payload;
 
     case 'START_GAME':
+        if (state.status !== 'IDLE') return state;
         return {
         ...state,
         status: 'RUNNING',
@@ -167,15 +168,17 @@ function gameReducer(state: GameState, action: GameAction): GameState {
       let newPellet = state.pellet;
       let newLevel = state.level;
       let newStatus = state.status;
+      let newObstacles = state.obstacles;
 
       // Check for pellet collision
       if (head.x === state.pellet.x && head.y === state.pellet.y) {
         newScore += 1;
-        newPellet = generatePellet(BOARD_SIZE, newSnake, state.obstacles);
         
         if (newScore > 0 && newScore % LEVEL_SCORE_TARGET === 0) {
             newLevel += 1;
             newStatus = 'LEVEL_UP';
+        } else {
+           newPellet = generatePellet(BOARD_SIZE, newSnake, newObstacles);
         }
       } else {
         newSnake.pop();
@@ -193,9 +196,10 @@ function gameReducer(state: GameState, action: GameAction): GameState {
     }
     
     case 'LEVEL_UP_ACK': {
+      if(state.status !== 'LEVEL_UP') return state;
       const newSpeed = Math.max(50, state.currentSpeed - INITIAL_SETTINGS.speedIncrement);
       // Increase obstacle density slightly on level up
-      const newObstacleDensity = INITIAL_SETTINGS.obstacleDensity + (state.level - 1) * 2;
+      const newObstacleDensity = settings.obstacleDensity + (state.level - 1) * 2;
       const newObstacles = generateObstacles(BOARD_SIZE, state.snake, newObstacleDensity);
       
       return {
@@ -307,7 +311,10 @@ export default function PixelNibblerGame() {
         description: `You've reached level ${gameState.level}. The challenge increases!`,
       });
       // Acknowledge level up to continue the game with new settings
-      dispatch({ type: 'LEVEL_UP_ACK' });
+      const ackTimeout = setTimeout(() => {
+          dispatch({ type: 'LEVEL_UP_ACK' });
+      }, 500); // give a slight delay for the toast to be seen
+      return () => clearTimeout(ackTimeout);
     }
   }, [gameState.status, gameState.level, toast]);
   
@@ -357,6 +364,14 @@ export default function PixelNibblerGame() {
   // --- Rendering ---
   
   const Board = useMemo(() => {
+    if (!isClient) {
+      return (
+        <div className="aspect-square bg-card rounded-md flex items-center justify-center">
+            <Loader2 className="h-12 w-12 animate-spin text-primary" />
+        </div>
+      );
+    }
+
     const cells = Array.from({ length: BOARD_SIZE * BOARD_SIZE }, (_, i) => {
         const x = i % BOARD_SIZE;
         const y = Math.floor(i / BOARD_SIZE);
@@ -420,7 +435,7 @@ export default function PixelNibblerGame() {
             })}
         </div>
     );
-  }, [gameState.snake, gameState.pellet, gameState.obstacles, gameState.direction, gameState.status]);
+  }, [isClient, gameState.snake, gameState.pellet, gameState.obstacles, gameState.direction, gameState.status]);
 
   if (!isClient) {
     return (
@@ -527,5 +542,3 @@ export default function PixelNibblerGame() {
     </Card>
   );
 }
-
-    
