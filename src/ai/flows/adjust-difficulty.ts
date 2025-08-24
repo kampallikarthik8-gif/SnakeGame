@@ -25,11 +25,6 @@ const AdjustDifficultyOutputSchema = z.object({
     .describe(
       'The new initial speed of the snake, in a range from 50 (very fast) to 250 (very slow).'
     ),
-  obstacleDensity: z
-    .number()
-    .describe(
-      'The new density of obstacles on the board, as a percentage between 0 and 25.'
-    ),
   reasoning: z
     .string()
     .describe(
@@ -56,12 +51,11 @@ const adjustDifficultyPrompt = ai.definePrompt({
   - Time Played: {{{timePlayed}}} seconds
 
   Your Task:
-  Provide new settings for the initial 'snakeSpeed' and 'obstacleDensity'.
+  Provide a new setting for the initial 'snakeSpeed'.
   - \`snakeSpeed\`: A value between 50 (very fast) and 250 (very slow). A lower number means a faster snake and a harder game.
-  - \`obstacleDensity\`: A percentage between 0 (no obstacles) and 25 (many obstacles). A higher number means a harder game.
 
-  - If the player did poorly (e.g., low score, low level, short playtime), make the game slightly easier by increasing snakeSpeed (slowing it down) and/or decreasing obstacleDensity.
-  - If the player did very well (e.g., high score, high level), make the game slightly harder by decreasing snakeSpeed (speeding it up) and/or increasing obstacleDensity.
+  - If the player did poorly (e.g., low score, low level, short playtime), make the game slightly easier by increasing snakeSpeed (slowing it down).
+  - If the player did very well (e.g., high score, high level), make the game slightly harder by decreasing snakeSpeed (speeding it up).
   - If the performance was average, make only minor adjustments to keep the experience fresh.
 
   Finally, provide a brief, one-sentence 'reasoning' to show the player. This should be encouraging and explain the change in a fun way. For example: "You're a natural! Let's ramp up the challenge a bit." or "That was a tough one. Let's try a slightly slower speed."

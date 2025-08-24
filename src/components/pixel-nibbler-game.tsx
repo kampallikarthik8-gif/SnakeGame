@@ -22,15 +22,14 @@ const LEVEL_SCORE_TARGET = 5;
 const INITIAL_SETTINGS: GameSettings = {
   initialSnakeSpeed: 150, // ms per tick, delay. Lower is faster.
   speedIncrement: 10, // ms to decrease speed by each level
-  obstacleDensity: 5, // percentage
 };
 
 // --- Helper Functions ---
 
-const generatePellet = (boardSize: number, snake: Coordinates[], obstacles: Coordinates[]): Coordinates => {
+const generatePellet = (boardSize: number, snake: Coordinates[]): Coordinates => {
   let pelletPosition: Coordinates;
   const occupied = new Set(
-    [...snake, ...obstacles].map(p => `${p.x},${p.y}`)
+    [...snake].map(p => `${p.x},${p.y}`)
   );
   do {
     pelletPosition = {
@@ -41,35 +40,11 @@ const generatePellet = (boardSize: number, snake: Coordinates[], obstacles: Coor
   return pelletPosition;
 };
 
-const generateObstacles = (boardSize: number, snake: Coordinates[], density: number): Coordinates[] => {
-    const obstacles: Coordinates[] = [];
-    if (density === 0) return obstacles;
-    
-    const totalCells = boardSize * boardSize;
-    const numObstacles = Math.floor((totalCells * density) / 100);
-    const occupied = new Set(snake.map(p => `${p.x},${p.y}`));
-
-    for (let i = 0; i < numObstacles; i++) {
-        let obstaclePosition: Coordinates;
-        do {
-            obstaclePosition = {
-                x: Math.floor(Math.random() * boardSize),
-                y: Math.floor(Math.random() * boardSize),
-            };
-        } while (occupied.has(`${obstaclePosition.x},${obstaclePosition.y}`));
-        
-        obstacles.push(obstaclePosition);
-        occupied.add(`${obstaclePosition.x},${obstaclePosition.y}`);
-    }
-    return obstacles;
-}
-
 // --- Game State and Reducer ---
 
 type GameState = {
   snake: Coordinates[];
   pellet: Coordinates;
-  obstacles: Coordinates[];
   direction: Direction;
   nextDirection: Direction;
   status: 'IDLE' | 'RUNNING' | 'GAME_OVER' | 'LEVEL_UP';
@@ -97,12 +72,10 @@ const createInitialGameState = (settings: GameSettings): GameState => {
     { x: startX - 2, y: startY },
     { x: startX - 3, y: startY },
   ];
-  const obstacles = generateObstacles(BOARD_SIZE, snake, settings.obstacleDensity)
   
   return {
     snake: snake,
-    pellet: generatePellet(BOARD_SIZE, snake, obstacles),
-    obstacles: obstacles,
+    pellet: generatePellet(BOARD_SIZE, snake),
     direction: 'RIGHT',
     nextDirection: 'RIGHT',
     status: 'IDLE',
@@ -161,9 +134,8 @@ function gameReducer(state: GameState, action: GameAction): GameState {
       // Check for collisions
       const isWallCollision = head.x < 0 || head.x >= BOARD_SIZE || head.y < 0 || head.y >= BOARD_SIZE;
       const isSelfCollision = newSnake.slice(1).some(segment => segment.x === head.x && segment.y === head.y);
-      const isObstacleCollision = state.obstacles.some(obstacle => obstacle.x === head.x && obstacle.y === head.y);
 
-      if (isWallCollision || isSelfCollision || isObstacleCollision) {
+      if (isWallCollision || isSelfCollision) {
         return { ...state, status: 'GAME_OVER' };
       }
 
@@ -173,7 +145,6 @@ function gameReducer(state: GameState, action: GameAction): GameState {
       let newPellet = state.pellet;
       let newLevel = state.level;
       let newStatus = state.status;
-      let newObstacles = state.obstacles;
 
       // Check for pellet collision
       if (head.x === state.pellet.x && head.y === state.pellet.y) {
@@ -183,7 +154,7 @@ function gameReducer(state: GameState, action: GameAction): GameState {
             newLevel += 1;
             newStatus = 'LEVEL_UP';
         } else {
-           newPellet = generatePellet(BOARD_SIZE, newSnake, newObstacles);
+           newPellet = generatePellet(BOARD_SIZE, newSnake);
         }
       } else {
         newSnake.pop();
@@ -203,16 +174,12 @@ function gameReducer(state: GameState, action: GameAction): GameState {
     case 'LEVEL_UP_ACK': {
       if(state.status !== 'LEVEL_UP') return state;
       const newSpeed = Math.max(50, state.currentSpeed - INITIAL_SETTINGS.speedIncrement);
-      // Increase obstacle density slightly on level up
-      const newObstacleDensity = settings.obstacleDensity + (state.level - 1) * 2;
-      const newObstacles = generateObstacles(BOARD_SIZE, state.snake, newObstacleDensity);
       
       return {
         ...state,
         status: 'RUNNING',
         currentSpeed: newSpeed,
-        obstacles: newObstacles,
-        pellet: generatePellet(BOARD_SIZE, state.snake, newObstacles)
+        pellet: generatePellet(BOARD_SIZE, state.snake)
       }
     }
 
@@ -281,7 +248,7 @@ export default function PixelNibblerGame() {
     setIsClient(true);
     // Initialize game state on client to avoid hydration mismatch
     dispatch({ type: 'RESTART_GAME', payload: settings });
-  }, []);
+  }, [settings]);
 
 
   // Game Tick Interval
@@ -338,11 +305,10 @@ export default function PixelNibblerGame() {
       const result = await getAdjustedDifficulty({ score: gameState.score, level: gameState.level, timePlayed });
 
       if (result.success && result.data) {
-          const { snakeSpeed, obstacleDensity, reasoning } = result.data;
+          const { snakeSpeed, reasoning } = result.data;
           const newSettings: GameSettings = {
               ...INITIAL_SETTINGS,
               initialSnakeSpeed: snakeSpeed,
-              obstacleDensity: obstacleDensity,
           };
           setSettings(newSettings);
           toast({
@@ -361,14 +327,7 @@ export default function PixelNibblerGame() {
       
       setIsAdjusting(false);
   };
-  
-    useEffect(() => {
-        if(isClient) {
-            dispatch({ type: 'RESTART_GAME', payload: settings });
-        }
-    }, [settings, isClient]);
-
-  
+    
   // --- Rendering ---
   
   const Board = useMemo(() => {
@@ -385,14 +344,12 @@ export default function PixelNibblerGame() {
         const x = i % BOARD_SIZE;
         const y = Math.floor(i / BOARD_SIZE);
         const isPellet = gameState.pellet.x === x && gameState.pellet.y === y;
-        const isObstacle = gameState.obstacles.some(obs => obs.x === x && obs.y === y);
 
         return (
             <div
                 key={i}
                 className={cn('aspect-square rounded-[2px] flex items-center justify-center', {
                     'bg-accent shadow-[0_0_8px_hsl(var(--accent))] animate-pulse': isPellet,
-                    'bg-secondary': isObstacle,
                 })}
             />
         );
@@ -444,7 +401,7 @@ export default function PixelNibblerGame() {
             })}
         </div>
     );
-  }, [isClient, gameState.snake, gameState.pellet, gameState.obstacles, gameState.direction, gameState.status]);
+  }, [isClient, gameState.snake, gameState.pellet, gameState.direction, gameState.status]);
 
   if (!isClient) {
     return (
@@ -498,18 +455,6 @@ export default function PixelNibblerGame() {
                   />
                   <p className="text-xs text-muted-foreground">Slower to Faster</p>
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="obstacles">Initial Obstacle Density</Label>
-                  <Slider
-                    id="obstacles"
-                    min={0}
-                    max={25}
-                    step={1}
-                    value={[settings.obstacleDensity]}
-                    onValueChange={([val]) => setSettings(s => ({ ...s, obstacleDensity: val }))}
-                  />
-                  <p className="text-xs text-muted-foreground">{settings.obstacleDensity}%</p>
-                </div>
               </div>
             </SheetContent>
           </Sheet>
@@ -551,5 +496,3 @@ export default function PixelNibblerGame() {
     </Card>
   );
 }
-
-    
